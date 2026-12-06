@@ -85,6 +85,14 @@ export function processProxyResponse(
 		return true; // Signal rate limit
 	}
 
+	// A later allowed response means the stored hold is stale.
+	if (!rateLimitInfo.isRateLimited && account.rate_limited_until) {
+		account.rate_limited_until = null;
+		ctx.asyncWriter.enqueue(() =>
+			ctx.dbOps.clearAccountRateLimit(account.id),
+		);
+	}
+
 	// Update account metadata in background
 	updateAccountMetadata(account, rateLimitInfo, ctx);
 	return false;

@@ -88,4 +88,56 @@ describe("AnthropicProvider", () => {
 			remaining: 17,
 		});
 	});
+
+	it("does not park a seat on a reset past the 7-day usage window", () => {
+		const resetSeconds = Math.floor(
+			(Date.now() + 30 * 24 * 60 * 60 * 1000) / 1000,
+		);
+		const response = new Response("{}", {
+			status: 429,
+			headers: {
+				"anthropic-ratelimit-unified-status": "rejected",
+				"anthropic-ratelimit-unified-reset": String(resetSeconds),
+			},
+		});
+
+		expect(provider.parseRateLimit(response)).toEqual({
+			isRateLimited: true,
+			resetTime: undefined,
+			statusHeader: "rejected",
+			remaining: undefined,
+		});
+	});
+
+	it("still parks a hard block through the next billing reset", () => {
+		const resetSeconds = Math.floor(
+			(Date.now() + 30 * 24 * 60 * 60 * 1000) / 1000,
+		);
+		const response = new Response("{}", {
+			status: 429,
+			headers: {
+				"anthropic-ratelimit-unified-status": "payment_required",
+				"anthropic-ratelimit-unified-reset": String(resetSeconds),
+			},
+		});
+
+		expect(provider.parseRateLimit(response)).toEqual({
+			isRateLimited: true,
+			resetTime: resetSeconds * 1000,
+			statusHeader: "payment_required",
+			remaining: undefined,
+		});
+	});
+
+	it("failsover a header-less retryable 429 without inventing a hold", () => {
+		const response = new Response("{}", {
+			status: 429,
+			headers: { "x-should-retry": "true" },
+		});
+
+		expect(provider.parseRateLimit(response)).toEqual({
+			isRateLimited: true,
+			resetTime: undefined,
+		});
+	});
 });

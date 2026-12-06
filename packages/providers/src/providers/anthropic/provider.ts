@@ -17,8 +17,33 @@ const HARD_LIMIT_STATUSES = new Set([
 
 // Soft warning statuses that should not block account usage
 const _SOFT_WARNING_STATUSES = new Set(["allowed_warning", "queueing_soft"]);
+// 5-hour and 7-day meters both reset inside this horizon. A later reset is a
+// billing-period sentinel, not a usage window, and must not freeze the seat.
+const MAX_USAGE_WINDOW_MS = 8 * 24 * 60 * 60 * 1000;
 const PROVIDER_NAME = "anthropic" as const;
 const DEFAULT_BASE_URL = getProviderDefaultBaseUrl(PROVIDER_NAME);
+
+function parseResetMs(header: string | null): number | undefined {
+	if (!header) return undefined;
+	const trimmed = header.trim();
+	if (!/^\d+(\.\d+)?$/.test(trimmed)) return undefined;
+	const seconds = Number(trimmed);
+	if (!Number.isFinite(seconds)) return undefined;
+	return seconds * 1000;
+}
+
+function parkReset(
+	statusHeader: string | undefined,
+	resetTime: number | undefined,
+	isRateLimited: boolean,
+	now = Date.now(),
+): number | undefined {
+	if (resetTime === undefined) return undefined;
+	if (!isRateLimited) return resetTime;
+	if (HARD_LIMIT_STATUSES.has(statusHeader || "")) return resetTime;
+	if (resetTime - now > MAX_USAGE_WINDOW_MS) return undefined;
+	return resetTime;
+}
 
 function parseAnthropicUsage(value: unknown):
 	| {
@@ -109,17 +134,20 @@ export class AnthropicProvider extends BaseProvider {
 		);
 
 		if (statusHeader || resetHeader) {
-			const resetTime = resetHeader ? Number(resetHeader) * 1000 : undefined; // Convert to ms
+			const parsedReset = parseResetMs(resetHeader);
 			const remaining = remainingHeader ? Number(remainingHeader) : undefined;
+			const status = statusHeader || undefined;
 
-			// Only mark as rate limited for hard limit statuses or 429
+			// Only mark as rate limited for hard limit statuses or 429.
+			// A reset past the 7-day window is not a usage meter. Fail over
+			// this request, but do not park the seat until that sentinel.
 			const isRateLimited =
-				HARD_LIMIT_STATUSES.has(statusHeader || "") || response.status === 429;
+				HARD_LIMIT_STATUSES.has(status || "") || response.status === 429;
 
 			return {
 				isRateLimited,
-				resetTime,
-				statusHeader: statusHeader || undefined,
+				resetTime: parkReset(status, parsedReset, isRateLimited),
+				statusHeader: status,
 				remaining,
 			};
 		}
@@ -130,13 +158,16 @@ export class AnthropicProvider extends BaseProvider {
 		}
 
 		const rateLimitReset = response.headers.get("x-ratelimit-reset");
-		const resetTime = rateLimitReset
-			? parseInt(rateLimitReset, 10) * 1000
-			: Date.now() + 60000; // Default to 1 minute
+		const parsedReset = parseResetMs(rateLimitReset);
+		const resetTime =
+			parsedReset ??
+			(response.headers.get("x-should-retry") === "true"
+				? undefined
+				: Date.now() + 60000);
 
 		return {
 			isRateLimited: true,
-			resetTime,
+			resetTime: parkReset(undefined, resetTime, true),
 		};
 	}
 

@@ -69,6 +69,9 @@ function createContext(rateLimitInfo: {
 			markAccountRateLimited() {
 				calls.push("markAccountRateLimited");
 			},
+			clearAccountRateLimit() {
+				calls.push("clearAccountRateLimit");
+			},
 		},
 	} as unknown as ResolvedProxyContext;
 
@@ -123,6 +126,31 @@ describe("processProxyResponse", () => {
 		expect(isRateLimited).toBe(true);
 		expect(calls).toEqual([
 			"markAccountRateLimited",
+			"updateAccountRateLimitMeta",
+		]);
+	});
+
+	it("clears a stale hold when the seat is allowed again", () => {
+		const account = createAccount();
+		account.rate_limited_until = Date.now() + 60_000;
+		const { ctx, calls, flush } = createContext({
+			isRateLimited: false,
+			statusHeader: "allowed",
+			resetTime: 1_710_000_000_000,
+			remaining: 17,
+		});
+
+		const isRateLimited = processProxyResponse(
+			new Response("ok", { status: 200 }),
+			account,
+			ctx,
+		);
+		flush();
+
+		expect(isRateLimited).toBe(false);
+		expect(account.rate_limited_until).toBeNull();
+		expect(calls).toEqual([
+			"clearAccountRateLimit",
 			"updateAccountRateLimitMeta",
 		]);
 	});
