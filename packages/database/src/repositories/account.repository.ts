@@ -272,6 +272,13 @@ export class AccountRepository extends BaseRepository<Account> {
 		]);
 	}
 
+	clearRateLimit(accountId: string): void {
+		this.run(
+			`UPDATE accounts SET rate_limited_until = NULL WHERE id = ?`,
+			[accountId],
+		);
+	}
+
 	updateRateLimitMeta(
 		accountId: string,
 		status: string,
